@@ -202,4 +202,28 @@ class AdBlockManagerTest {
         val peterLowe = AdBlockManager.PRESET_PROVIDERS.first { it.id == "peter_lowe" }
         assertTrue(peterLowe.url.contains("hostformat=adblockplus"))
     }
+
+    @Test
+    fun captchaHostsSubdomainsAndPathsAlwaysExempt() {
+        assertTrue(AdBlockManager.isCaptchaUrl("https://challenges.cloudflare.com/turnstile/v0/api.js"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://example.com/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://www.google.com/recaptcha/api.js"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://www.gstatic.com/recaptcha/releases/abc/recaptcha__en.js"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://www.recaptcha.net/recaptcha/api2/anchor?k=123"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://imgs.hcaptcha.com/challenge.png"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://client-api.arkoselabs.com/fc/gc/"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://gcaptcha4.geevisit.com/load"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://static.geetest.com/v4/gt4.js"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://api.friendlycaptcha.com/api/v1/puzzle"))
+        assertTrue(AdBlockManager.isCaptchaUrl("https://service.mtcaptcha.com/mtcv1/client/mtcaptcha.min.js"))
+
+        assertTrue(AdBlockManager.isImmuneOrAuthHost("https://newassets.hcaptcha.com/captcha/v1/test"))
+        assertTrue(AdBlockManager.isImmuneOrAuthHost("https://client-api.arkoselabs.com/v2/test"))
+
+        assertFalse(AdBlockManager.isCaptchaUrl("https://doubleclick.net/pagead/ads"))
+        assertFalse(AdBlockManager.isCaptchaUrl("https://adservice.google.com/adsid/integrator.js"))
+        assertFalse(AdBlockManager.isCaptchaUrl("https://example.com/assets/app.js"))
+        assertFalse(AdBlockManager.isHostBlockedInternal("adservice.google.com", true, setOf("doubleclick.net")))
+    }
 }

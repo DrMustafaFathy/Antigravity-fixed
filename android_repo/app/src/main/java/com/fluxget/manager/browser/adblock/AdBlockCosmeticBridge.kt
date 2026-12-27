@@ -27,7 +27,6 @@ class AdBlockCosmeticBridge(
     private val webViewRef: WeakReference<WebView> = WeakReference(webView)
 
     val interfaceName: String = "_fgq${UUID.randomUUID().toString().replace("-", "").take(12)}"
-    private val runKey: String = "__fgk${UUID.randomUUID().toString().replace("-", "").take(10)}"
 
     @JavascriptInterface
     fun cosmetic(pageUrl: String?, topUrl: String?): String {
@@ -80,11 +79,9 @@ class AdBlockCosmeticBridge(
     fun buildDocumentStartScript(assetJs: String): String {
         return """
             (function(){
-                var __qgKey='$runKey';
                 var __b=window['$interfaceName'];
                 if(!__b)return;
                 try{delete window['$interfaceName'];}catch(e){}
-                window.__qgBridge=__b;
                 $assetJs
             })();
         """.trimIndent()

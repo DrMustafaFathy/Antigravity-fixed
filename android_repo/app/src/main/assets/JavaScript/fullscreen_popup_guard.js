@@ -1,16 +1,26 @@
 (function() {
-    if (window.__fluxgetFsPopupGuardInstalled) return;
-    window.__fluxgetFsPopupGuardInstalled = true;
-
     function isFullscreen() {
         return !!(document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement);
     }
 
     var nativeOpen = window.open;
-    window.open = function() {
-        if (isFullscreen()) return null;
-        return nativeOpen.apply(window, arguments);
-    };
+    if (typeof nativeOpen === 'function') {
+        if (typeof Proxy === 'function' && typeof Reflect !== 'undefined') {
+            try {
+                window.open = new Proxy(nativeOpen, {
+                    apply: function(target, thisArg, args) {
+                        if (isFullscreen()) return null;
+                        return Reflect.apply(target, thisArg, args);
+                    }
+                });
+            } catch (e) {}
+        } else {
+            window.open = function() {
+                if (isFullscreen()) return null;
+                return nativeOpen.apply(this, arguments);
+            };
+        }
+    }
 
     document.addEventListener('click', function(e) {
         if (!isFullscreen()) return;

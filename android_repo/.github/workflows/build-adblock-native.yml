@@ -136,7 +136,7 @@ jobs:
 
           if [ -f "$BRAVE_SRC" ] && [ -f "$UBO_CORE" ] && [ -f "$MERGE_SCRIPT" ]; then
             node "$MERGE_SCRIPT" "$BRAVE_SRC" "$UBO_CORE" "$OUT_JSON"
-            node -e "const r = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')); const names = new Set(r.map(x => x.name)); for (const req of ['set-constant.js','no-setTimeout-if.js','abort-on-property-write.js','noop.js','googlesyndication_adsbygoogle.js']) { if (!names.has(req)) throw new Error('Missing required resource: ' + req); } console.log('Validated', r.length, 'adblock resources');" "$OUT_JSON"
+            node -e "const r = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')); const names = new Set(r.map(x => x.name)); for (const req of ['set-constant.js','no-setTimeout-if.js','abort-on-property-write.js','abort-on-property-read.js','trusted-suppress-native-method.js','spoof-css.js','abort-on-stack-trace.js','noop.js','googlesyndication_adsbygoogle.js']) { if (!names.has(req)) throw new Error('Missing required resource: ' + req); } console.log('Validated', r.length, 'adblock resources');" "$OUT_JSON"
             ls -lh "$OUT_JSON"
           else
             echo "::warning::Skipping resource merge because one or more inputs are missing."

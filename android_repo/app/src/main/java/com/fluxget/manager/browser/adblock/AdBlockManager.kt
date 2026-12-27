@@ -59,6 +59,7 @@ object AdBlockManager {
     private const val KEY_TOTAL_BLOCKED = "total_blocked"
     private const val KEY_PROVIDERS_JSON = "providers_json"
     private const val KEY_NATIVE_FINGERPRINT = "native_engine_fingerprint"
+    private const val NATIVE_FINGERPRINT_VERSION = "v2"
     private const val KEY_RESOURCES_APP_STAMP = "resources_app_stamp"
     private const val ENGINE_BIN_NAME = "adblock_engine.bin"
     private const val RESOURCES_JSON_NAME = "adblock_resources.json"
@@ -111,7 +112,47 @@ object AdBlockManager {
         "login.microsoftonline.com",
         "login.live.com",
         "github.com",
-        "challenges.cloudflare.com"
+        "challenges.cloudflare.com",
+        "recaptcha.google.com"
+    )
+
+    // Captcha & bot-challenge domains exempted WITH all subdomains so captcha widgets,
+    // challenge assets, and verification iframes never fail to load.
+    internal val CAPTCHA_SUBDOMAIN_HOSTS = setOf(
+        "hcaptcha.com",
+        "hcaptcha.net",
+        "recaptcha.net",
+        "challenges.cloudflare.com",
+        "arkoselabs.com",
+        "arkoselabs.cn",
+        "funcaptcha.com",
+        "geetest.com",
+        "geevisit.com",
+        "geetest.net",
+        "mtcaptcha.com",
+        "mtcaptcha.net",
+        "friendlycaptcha.com",
+        "frcapi.com",
+        "awswaf.com",
+        "captcha-delivery.com",
+        "captchacdn.com",
+        "recaptcha.google.com",
+        "altcha.org"
+    )
+
+    // Path markers for first-party or multi-purpose host captcha endpoints
+    // (e.g. google.com/recaptcha/, www.gstatic.com/recaptcha/, any-site/cdn-cgi/challenge-platform/).
+    internal val CAPTCHA_PATH_HINTS = listOf(
+        "/recaptcha/",
+        "/turnstile/",
+        "/cdn-cgi/challenge-platform/",
+        "/cdn-cgi/bm/",
+        "/hcaptcha/"
+    )
+
+    private val CAPTCHA_SCOPED_HOSTS = setOf(
+        "google.com",
+        "gstatic.com"
     )
 
     // High-confidence ad/popunder/anti-adblock sub-resource paths (applied safely on non-immune hosts)
@@ -511,13 +552,17 @@ object AdBlockManager {
         val host = url.host?.lowercase() ?: return null
         val path = url.encodedPath?.lowercase().orEmpty()
 
+        val referer = request.requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
+            ?.value
+        val sourceUrl = referer?.takeIf { it.isNotBlank() } ?: pageUrl.orEmpty()
+
+        // Never block captcha/challenge scripts, images, frames, or subresources initiated by them.
+        if (isCaptchaHostOrPath(host, path) || isCaptchaUrl(sourceUrl)) return null
+
         val handle = nativeHandle
         if (AdBlockNative.isAvailable && handle != 0L) {
             val urlStr = url.toString()
-            val referer = request.requestHeaders?.entries
-                ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
-                ?.value
-            val sourceUrl = referer?.takeIf { it.isNotBlank() } ?: pageUrl.orEmpty()
             val reqType = requestTypeFor(request, path)
             val method = request.method?.uppercase() ?: "GET"
             val verdict = AdBlockNative.nativeCheckRequest(handle, urlStr, sourceUrl, reqType, method)
@@ -556,7 +601,7 @@ object AdBlockManager {
     fun shouldBlockPopup(context: Context, sourceUrl: String?, targetUrl: String?): Boolean {
         val ctx = ensureInitialized(context)
         if (!isMasterEnabled || targetUrl.isNullOrBlank()) return false
-        if (isImmuneOrAuthHost(targetUrl)) return false
+        if (isImmuneOrAuthHost(targetUrl) || isCaptchaUrl(targetUrl)) return false
 
         val handle = nativeHandle
         if (AdBlockNative.isAvailable && handle != 0L) {
@@ -604,7 +649,7 @@ object AdBlockManager {
     fun shouldBlockNavigation(context: Context, sourceUrl: String?, targetUrl: String?): Boolean {
         val ctx = ensureInitialized(context)
         if (!isMasterEnabled || targetUrl.isNullOrBlank()) return false
-        if (isImmuneOrAuthHost(targetUrl)) return false
+        if (isImmuneOrAuthHost(targetUrl) || isCaptchaUrl(targetUrl)) return false
 
         val handle = nativeHandle
         if (AdBlockNative.isAvailable && handle != 0L) {
@@ -631,6 +676,7 @@ object AdBlockManager {
     fun shouldBlockWebSocket(context: Context, wsUrl: String, sourceUrl: String): Boolean {
         ensureInitialized(context)
         if (!isMasterEnabled) return false
+        if (isCaptchaUrl(sourceUrl) || isCaptchaUrl(wsUrl)) return false
         val handle = nativeHandle
         if (AdBlockNative.isAvailable && handle != 0L) {
             val verdict = AdBlockNative.nativeCheckRequest(handle, wsUrl, sourceUrl, "websocket", "GET")
@@ -650,7 +696,7 @@ object AdBlockManager {
         if (!isMasterEnabled) return ""
         val handle = nativeHandle
         if (!AdBlockNative.isAvailable || handle == 0L) return ""
-        if (isImmuneOrAuthHost(pageUrl)) return ""
+        if (isImmuneOrAuthHost(pageUrl) || isCaptchaUrl(pageUrl)) return ""
         return AdBlockNative.nativeUrlCosmeticResources(handle, pageUrl)
     }
 
@@ -913,9 +959,54 @@ object AdBlockManager {
         return false
     }
 
+    private fun matchesSubdomainOf(cleanHost: String, domains: Set<String>): Boolean {
+        var current: String? = cleanHost
+        while (!current.isNullOrEmpty() && current.contains('.')) {
+            if (current in domains) return true
+            val dotIdx = current.indexOf('.')
+            current = if (dotIdx != -1 && dotIdx + 1 < current.length) {
+                current.substring(dotIdx + 1)
+            } else {
+                null
+            }
+        }
+        return false
+    }
+
+    internal fun isCaptchaHostOrPath(host: String?, path: String?): Boolean {
+        val cleanHost = host?.lowercase()?.trim()?.removePrefix("www.").orEmpty()
+        if (cleanHost.isEmpty()) return false
+        if (matchesSubdomainOf(cleanHost, CAPTCHA_SUBDOMAIN_HOSTS)) return true
+        val cleanPath = path?.lowercase().orEmpty()
+        if (cleanPath.isNotEmpty()) {
+            if (CAPTCHA_PATH_HINTS.any { cleanPath.contains(it) }) return true
+            if (matchesSubdomainOf(cleanHost, CAPTCHA_SCOPED_HOSTS) &&
+                (cleanPath.contains("recaptcha") || cleanPath.contains("captcha"))
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun isCaptchaUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val parsed = parseHttpHostPath(rawUrl)
+            ?: parseWsHostPath(rawUrl)
+            ?: return false
+        return isCaptchaHostOrPath(parsed.first, parsed.second.substringBefore('?'))
+    }
+
+    private fun parseWsHostPath(rawUrl: String): Pair<String, String>? {
+        val trimmed = rawUrl.trim()
+        val lower = trimmed.lowercase()
+        if (!lower.startsWith("ws://") && !lower.startsWith("wss://")) return null
+        return parseHttpHostPath("http://" + trimmed.substringAfter("://"))
+    }
+
     private fun isImmuneOrAuth(cleanHost: String): Boolean {
         val h = cleanHost.lowercase().trim().removePrefix("www.")
-        return isImmuneDomain(h) || h in ESSENTIAL_AUTH_HOSTS
+        return isImmuneDomain(h) || h in ESSENTIAL_AUTH_HOSTS || matchesSubdomainOf(h, CAPTCHA_SUBDOMAIN_HOSTS)
     }
 
     fun isImmuneOrAuthHost(rawUrlOrHost: String?): Boolean {
@@ -1405,7 +1496,17 @@ object AdBlockManager {
         val seedDomains = LinkedHashSet<String>()
         loadSeedDomainsFromAssets(ctx, seedDomains)
         if (seedDomains.isEmpty()) return null
-        val content = seedDomains.joinToString("\n") { "||$it^" }
+        val content = buildString {
+            // Keep captcha/challenge infrastructure exempt inside the native engine as well
+            for (domain in CAPTCHA_SUBDOMAIN_HOSTS) {
+                append("@@||").append(domain).append("^\n")
+            }
+            append("@@||google.com/recaptcha/\n")
+            append("@@||gstatic.com/recaptcha/\n")
+            for (domain in seedDomains) {
+                append("||").append(domain).append("^\n")
+            }
+        }.trimEnd()
         return runCatching {
             if (!outFile.exists() || outFile.readText() != content) {
                 outFile.writeText(content)
@@ -1430,7 +1531,8 @@ object AdBlockManager {
         }
 
         val fingerprint = buildString {
-            append("res:").append(File(resourcesPath).takeIf { resourcesPath.isNotEmpty() && it.exists() }?.length() ?: 0L)
+            append(NATIVE_FINGERPRINT_VERSION).append("|res:")
+            append(File(resourcesPath).takeIf { resourcesPath.isNotEmpty() && it.exists() }?.length() ?: 0L)
             for (f in listFiles) {
                 append('|').append(f.name).append(':').append(f.length()).append(':').append(f.lastModified())
             }

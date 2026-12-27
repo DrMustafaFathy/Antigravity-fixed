@@ -1,17 +1,4 @@
-var __qgRanKey = __qgKey + 'r';
-var __qgActiveKey = __qgKey + 'a';
-
-function defineHidden(name, value) {
-    try {
-        Object.defineProperty(window, name, { value: value, configurable: true, enumerable: false, writable: false });
-    } catch (e) {}
-}
-
-if (window[__qgRanKey] === true) return;
-defineHidden(__qgRanKey, true);
-
-var bridge = window.__qgBridge;
-try { delete window.__qgBridge; } catch (e) {}
+var bridge = typeof __b !== 'undefined' ? __b : null;
 if (!bridge) return;
 
 var topUrl = location.href;
@@ -23,7 +10,6 @@ try {
 var raw = '';
 try { raw = bridge.cosmetic(location.href, topUrl); } catch (e) {}
 if (!raw) return;
-defineHidden(__qgActiveKey, true);
 
 var data = null;
 try { data = JSON.parse(raw); } catch (e) {}
@@ -48,6 +34,7 @@ if (!data || data.error) return;
 
 var mutationListeners = [];
 var mutationObserver = null;
+var sheetEnsureAttached = false;
 var sheet = createSheet();
 
 if (data.hideSelectors && data.hideSelectors.length) {
@@ -62,7 +49,11 @@ if (!data.genericHide) {
     try { runGenericHide(JSON.stringify(data.exceptions || [])); } catch (e) {}
 }
 
-onMutations(function () { sheet.ensure(); });
+function attachSheetObserver() {
+    if (sheetEnsureAttached) return;
+    sheetEnsureAttached = true;
+    onMutations(function () { sheet.ensure(); });
+}
 
 function onMutations(listener) {
     mutationListeners.push(listener);
@@ -82,19 +73,26 @@ function onMutations(listener) {
 
 function createSheet() {
     var constructed = null;
+    var constructedTried = false;
     var styleElement = null;
     var pendingText = '';
+    var hasRules = false;
 
-    try {
-        if ('adoptedStyleSheets' in document && typeof CSSStyleSheet === 'function') {
-            constructed = new CSSStyleSheet();
-            document.adoptedStyleSheets = Array.prototype.slice.call(document.adoptedStyleSheets).concat([constructed]);
+    function initConstructed() {
+        if (constructedTried) return constructed;
+        constructedTried = true;
+        try {
+            if ('adoptedStyleSheets' in document && typeof CSSStyleSheet === 'function') {
+                constructed = new CSSStyleSheet();
+            }
+        } catch (e) {
+            constructed = null;
         }
-    } catch (e) {
-        constructed = null;
+        return constructed;
     }
 
     function ensure() {
+        if (!hasRules) return;
         if (constructed) {
             try {
                 var current = document.adoptedStyleSheets;
@@ -116,22 +114,33 @@ function createSheet() {
     }
 
     function add(selectors, declaration) {
-        if (constructed) {
+        if (!selectors || !selectors.length) return;
+        var sheetObj = initConstructed();
+        if (sheetObj) {
+            var inserted = false;
             for (var i = 0; i < selectors.length; i++) {
                 try {
-                    constructed.insertRule(selectors[i] + '{' + declaration + '}', constructed.cssRules.length);
+                    sheetObj.insertRule(selectors[i] + '{' + declaration + '}', sheetObj.cssRules.length);
+                    inserted = true;
                 } catch (e) {}
             }
-            ensure();
+            if (inserted) {
+                hasRules = true;
+                ensure();
+                attachSheetObserver();
+            }
             return;
         }
         var text = '';
         for (var j = 0; j < selectors.length; j++) {
             text += selectors[j] + '{' + declaration + '}\n';
         }
+        if (!text) return;
+        hasRules = true;
         pendingText += text;
         if (styleElement) styleElement.appendChild(document.createTextNode(text));
         ensure();
+        attachSheetObserver();
     }
 
     return { add: add, ensure: ensure };

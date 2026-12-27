@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import com.fluxget.manager.browser.adblock.AdBlockManager
 import com.fluxget.manager.settings.datasaver.DataSaverSiteException
 import com.fluxget.manager.settings.datasaver.DataSaverMode
 import java.io.ByteArrayInputStream
@@ -78,6 +79,14 @@ internal object DataSaverRequestFilter {
         val url = request.url ?: return null
         val scheme = url.scheme?.lowercase()
         if (scheme != "http" && scheme != "https") return null
+        // Never block captcha/challenge scripts, images, fonts, CSS, or frames in Data Saver mode.
+        val referer = headerValue(request, "Referer")
+        if (AdBlockManager.isCaptchaHostOrPath(url.host, url.encodedPath) ||
+            AdBlockManager.isCaptchaUrl(referer) ||
+            AdBlockManager.isCaptchaUrl(pageUrl)
+        ) {
+            return null
+        }
 
         if (blockVideo) {
             val path = url.path?.lowercase().orEmpty()
