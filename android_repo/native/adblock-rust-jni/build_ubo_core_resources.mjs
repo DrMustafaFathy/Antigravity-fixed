@@ -80,6 +80,22 @@ const WRAP_HELPER = `
       return applyHandler(orig, this, arguments);
     };
   }
+  function fgIsCaptchaUrl(u) {
+    if (!u) return false;
+    return /(?:https?:\\/\\/[^\\s)]*(?:captcha|turnstile|arkose|geetest|geevisit|frcapi|awswaf|altcha)|\\/cdn-cgi\\/challenge-platform\\/|\\/cdn-cgi\\/bm\\/)/i.test(String(u));
+  }
+  function fgIsCaptchaStack() {
+    try {
+      var s = (new Error()).stack || '';
+      var lines = s.split('\\n');
+      for (var i = 2; i < lines.length; i++) {
+        if (fgIsCaptchaUrl(lines[i])) return true;
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
   function fgResolveChain(chain) {
     var parts = String(chain || '').split('.');
     var owner = window;
@@ -151,6 +167,20 @@ const CHAIN_VALUE_HELPER = `
     }
     var arr = [];
     return { has: function (o) { return arr.indexOf(o) !== -1; }, add: function (o) { arr.push(o); } };
+  }
+  function fgStackIsCaptcha() {
+    try {
+      var s = (new Error()).stack || '';
+      var lines = s.split('\\n');
+      for (var i = 2; i < lines.length; i++) {
+        if (/(?:https?:\\/\\/[^\\s)]*(?:captcha|turnstile|arkose|geetest|geevisit|frcapi|awswaf|altcha)|\\/cdn-cgi\\/challenge-platform\\/|\\/cdn-cgi\\/bm\\/)/i.test(lines[i])) {
+          return true;
+        }
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
   }
   function fgInstallAbortHandler(magic) {
     var origOnError = window.onerror;
@@ -288,12 +318,23 @@ const uboCoreResources = [
       try { desc = Object.getOwnPropertyDescriptor(owner, prop); } catch (e) {}
       if (idx === parts.length - 1) {
         if (desc && desc.configurable === false) return;
+        var prevGet = desc && desc.get;
+        var prevSet = desc && desc.set;
+        var val = prevGet ? undefined : (desc ? desc.value : undefined);
         try {
           Object.defineProperty(owner, prop, {
             configurable: true,
             enumerable: desc ? desc.enumerable : true,
-            get: abort,
-            set: function () {}
+            get: function () {
+              if (fgStackIsCaptcha()) {
+                return prevGet ? prevGet.call(this) : val;
+              }
+              abort();
+            },
+            set: function (v) {
+              if (prevSet) prevSet.call(this, v);
+              else val = v;
+            }
           });
         } catch (e) {}
         return;
@@ -330,13 +371,21 @@ const uboCoreResources = [
       if (idx === parts.length - 1) {
         if (desc && desc.configurable === false) return;
         var prevGet = desc && desc.get;
+        var prevSet = desc && desc.set;
         var val = prevGet ? undefined : (desc ? desc.value : undefined);
         try {
           Object.defineProperty(owner, prop, {
             configurable: true,
             enumerable: desc ? desc.enumerable : true,
             get: function () { return prevGet ? prevGet.call(this) : val; },
-            set: abort
+            set: function (v) {
+              if (fgStackIsCaptcha()) {
+                if (prevSet) prevSet.call(this, v);
+                else val = v;
+                return;
+              }
+              abort();
+            }
           });
         } catch (e) {}
         return;
@@ -532,7 +581,7 @@ const uboCoreResources = [
     }
 
     resolved.owner[resolved.prop] = fgWrapFn(orig, function (target, thisArg, args) {
-      if (argsMatch(args)) {
+      if (argsMatch(args) && !fgIsCaptchaStack()) {
         if (!stackMatcher || fgMatches((new Error()).stack || '', stackMatcher)) {
           if (how === 'abort') throw new ReferenceError(magic);
           if (how === 'prevent') return undefined;
@@ -561,6 +610,7 @@ const uboCoreResources = [
     var orig = window.setTimeout;
     if (typeof orig !== 'function') return;
     window.setTimeout = fgWrapFn(orig, function (target, thisArg, args) {
+      if (fgIsCaptchaStack()) return Reflect.apply(target, thisArg, args);
       var fn = args[0];
       var delay = args[1];
       var fnStr = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn);
@@ -593,6 +643,7 @@ const uboCoreResources = [
     var orig = window.setInterval;
     if (typeof orig !== 'function') return;
     window.setInterval = fgWrapFn(orig, function (target, thisArg, args) {
+      if (fgIsCaptchaStack()) return Reflect.apply(target, thisArg, args);
       var fn = args[0];
       var delay = args[1];
       var fnStr = typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn);
@@ -724,6 +775,7 @@ const uboCoreResources = [
     var orig = EventTarget.prototype.addEventListener;
     if (typeof orig !== 'function') return;
     EventTarget.prototype.addEventListener = fgWrapFn(orig, function (target, thisArg, args) {
+      if (fgIsCaptchaStack()) return Reflect.apply(target, thisArg, args);
       var type = args[0];
       var listener = args[1];
       var fnStr = '';
@@ -764,7 +816,7 @@ const uboCoreResources = [
       if (typeof input === 'string') url = input;
       else if (input && typeof input.url === 'string') url = input.url;
       else if (input) url = String(input);
-      if (fgMatches(url, matcher)) {
+      if (!fgIsCaptchaUrl(url) && !fgIsCaptchaStack() && fgMatches(url, matcher)) {
         var body = war === 'emptyObj' ? '{}' : (war === 'emptyArr' ? '[]' : '');
         var ct = (war === 'emptyObj' || war === 'emptyArr') ? 'application/json' : 'text/plain';
         return Promise.resolve(new Response(body, {
@@ -834,7 +886,8 @@ const uboCoreResources = [
     var origOpen = proto.open;
     var origSend = proto.send;
     proto.open = fgWrapFn(origOpen, function (target, thisArg, args) {
-      var blocked = fgMatches(String(args[1] || ''), matcher);
+      var reqUrl = String(args[1] || '');
+      var blocked = !fgIsCaptchaUrl(reqUrl) && !fgIsCaptchaStack() && fgMatches(reqUrl, matcher);
       if (blockedMap) blockedMap.set(thisArg, blocked);
       return Reflect.apply(target, thisArg, args);
     });
@@ -1047,21 +1100,50 @@ const uboCoreResources = [
     if (!nodeName || !pattern) return;
     var re = fgToRegex(pattern);
     var lower = nodeName.toLowerCase();
+    var PROTECTED_TAGS = { html: 1, body: 1, head: 1, main: 1, form: 1 };
+    var CAPTCHA_SEL = 'iframe[src*="captcha" i],iframe[src*="turnstile" i],iframe[src*="challenge" i],iframe[title*="captcha" i],[class*="captcha" i],[id*="captcha" i],[class*="turnstile" i],[id*="turnstile" i],form,input,button';
+    function isSafeToRemove(el) {
+      if (!el || el.nodeType !== 1) return false;
+      var tag = (el.tagName || '').toLowerCase();
+      if (PROTECTED_TAGS[tag]) return false;
+      if (tag === 'script' || tag === 'style') return true;
+      if (el.children && el.children.length > 0) {
+        try { if (el.querySelector(CAPTCHA_SEL)) return false; } catch (e) {}
+        return false;
+      }
+      return true;
+    }
     function clean(root) {
-      if (!root || !root.querySelectorAll) return;
-      var nodes = root.querySelectorAll(lower);
+      if (!root) return;
+      if (lower === '#text') {
+        if (typeof document.createTreeWalker !== 'function' || typeof NodeFilter === 'undefined') return;
+        var walker = document.createTreeWalker(root.body || root.documentElement || root, NodeFilter.SHOW_TEXT, null);
+        var tn;
+        while ((tn = walker.nextNode())) {
+          if (tn.nodeValue && re.test(tn.nodeValue)) tn.nodeValue = '';
+        }
+        return;
+      }
+      if (!root.querySelectorAll) return;
+      var nodes;
+      try { nodes = root.querySelectorAll(lower); } catch (e) { return; }
       for (var i = 0; i < nodes.length; i++) {
-        if (re.test(nodes[i].textContent || '')) {
-          nodes[i].textContent = '';
-          if (nodes[i].parentNode) nodes[i].parentNode.removeChild(nodes[i]);
+        var el = nodes[i];
+        if (!isSafeToRemove(el)) continue;
+        if (re.test(el.textContent || '')) {
+          el.textContent = '';
+          if (el.parentNode) el.parentNode.removeChild(el);
         }
       }
     }
     clean(document);
     if (typeof MutationObserver !== 'undefined') {
-      new MutationObserver(function () { clean(document); }).observe(document.documentElement || document, {
-        childList: true, subtree: true
-      });
+      var scheduled = false;
+      new MutationObserver(function () {
+        if (scheduled) return;
+        scheduled = true;
+        setTimeout(function () { scheduled = false; clean(document); }, 50);
+      }).observe(document.documentElement || document, { childList: true, subtree: true });
     }
   } catch (e) {}
 })();`
@@ -1079,21 +1161,43 @@ const uboCoreResources = [
     if (!nodeName || !pattern) return;
     var re = fgToRegex(pattern);
     var lower = nodeName.toLowerCase();
+    var PROTECTED_TAGS = { html: 1, body: 1, head: 1, main: 1, form: 1 };
     function rewrite(root) {
-      if (!root || !root.querySelectorAll) return;
-      var nodes = root.querySelectorAll(lower);
+      if (!root) return;
+      if (lower === '#text') {
+        if (typeof document.createTreeWalker !== 'function' || typeof NodeFilter === 'undefined') return;
+        var walker = document.createTreeWalker(root.body || root.documentElement || root, NodeFilter.SHOW_TEXT, null);
+        var tn;
+        while ((tn = walker.nextNode())) {
+          if (tn.nodeValue && re.test(tn.nodeValue)) {
+            tn.nodeValue = tn.nodeValue.replace(re, replacement);
+          }
+        }
+        return;
+      }
+      if (!root.querySelectorAll) return;
+      var nodes;
+      try { nodes = root.querySelectorAll(lower); } catch (e) { return; }
       for (var i = 0; i < nodes.length; i++) {
-        var text = nodes[i].textContent || '';
+        var el = nodes[i];
+        var tag = (el.tagName || '').toLowerCase();
+        if (PROTECTED_TAGS[tag]) continue;
+        // Never overwrite textContent on elements that contain child nodes (e.g. captcha iframes/forms)
+        if (tag !== 'script' && el.children && el.children.length > 0) continue;
+        var text = el.textContent || '';
         if (re.test(text)) {
-          nodes[i].textContent = text.replace(re, replacement);
+          el.textContent = text.replace(re, replacement);
         }
       }
     }
     rewrite(document);
     if (typeof MutationObserver !== 'undefined') {
-      new MutationObserver(function () { rewrite(document); }).observe(document.documentElement || document, {
-        childList: true, subtree: true
-      });
+      var scheduled = false;
+      new MutationObserver(function () {
+        if (scheduled) return;
+        scheduled = true;
+        setTimeout(function () { scheduled = false; rewrite(document); }, 50);
+      }).observe(document.documentElement || document, { childList: true, subtree: true });
     }
   } catch (e) {}
 })();`

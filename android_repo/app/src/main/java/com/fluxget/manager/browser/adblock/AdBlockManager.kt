@@ -59,7 +59,7 @@ object AdBlockManager {
     private const val KEY_TOTAL_BLOCKED = "total_blocked"
     private const val KEY_PROVIDERS_JSON = "providers_json"
     private const val KEY_NATIVE_FINGERPRINT = "native_engine_fingerprint"
-    private const val NATIVE_FINGERPRINT_VERSION = "v2"
+    private const val NATIVE_FINGERPRINT_VERSION = "v3"
     private const val KEY_RESOURCES_APP_STAMP = "resources_app_stamp"
     private const val ENGINE_BIN_NAME = "adblock_engine.bin"
     private const val RESOURCES_JSON_NAME = "adblock_resources.json"
@@ -121,6 +121,7 @@ object AdBlockManager {
     internal val CAPTCHA_SUBDOMAIN_HOSTS = setOf(
         "hcaptcha.com",
         "hcaptcha.net",
+        "hcaptcha.org",
         "recaptcha.net",
         "challenges.cloudflare.com",
         "arkoselabs.com",
@@ -147,7 +148,8 @@ object AdBlockManager {
         "/turnstile/",
         "/cdn-cgi/challenge-platform/",
         "/cdn-cgi/bm/",
-        "/hcaptcha/"
+        "/hcaptcha/",
+        "/captcha/"
     )
 
     private val CAPTCHA_SCOPED_HOSTS = setOf(
